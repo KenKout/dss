@@ -1,6 +1,6 @@
 # RetailForecast — Demand Forecasting Engine
 
-A hybrid demand forecasting pipeline that combines **XGBoost**, **Chronos-2** (Amazon's foundation time-series model), and a **meta-model ensemble** to produce accurate 168-hour (1-week) demand forecasts for retail products. The system includes a full training notebook, a Ray Serve API backend, and a Streamlit dashboard UI.
+A warehouse-backed decision support system for retail demand forecasting. The project combines a DuckDB dimensional data warehouse, **XGBoost**, **Chronos-2** (Amazon's foundation time-series model), and a **meta-model ensemble** to produce 168-hour (1-week) demand forecasts and inventory ordering recommendations for retail products. The system includes a full training notebook, a reproducible warehouse builder, a Ray Serve API backend, and a Streamlit dashboard UI.
 
 ---
 
@@ -9,9 +9,71 @@ A hybrid demand forecasting pipeline that combines **XGBoost**, **Chronos-2** (A
 | File | Description |
 |---|---|
 | `pipeline_final.ipynb` | End-to-end training pipeline: data loading, feature engineering, SAITS imputation, XGBoost/LightGBM/CatBoost training, deep learning models, Chronos-2 forecasting, and meta-model stacking |
+| `warehouse/build_warehouse.py` | Builds the DuckDB star schema and DSS marts from notebook artifacts |
+| `warehouse/README.md` | Warehouse schema, build command, and sample DSS queries |
+| `warehouse/WAREHOUSE_DETAIL_REPORT.md` | Detailed warehouse report for final submission and demo explanation |
+| `warehouse_dashboard.py` | Dedicated Streamlit dashboard for the warehouse-backed DSS layer |
 | `serve_ensemble.py` | Ray Serve application that deploys XGBoost and Chronos-2 as microservices behind an ensemble router API |
 | `app.py` | Streamlit dashboard for interactive forecast visualization with real-time evaluation metrics |
 | `requirements.txt` | Python dependencies |
+
+---
+
+## Data Warehouse and DSS Layer
+
+The course-facing data warehouse is implemented in `warehouse/build_warehouse.py`. It converts the notebook output artifacts into a DuckDB star schema with this grain:
+
+```text
+one row per store + product + hour
+```
+
+Dimensions:
+
+- `dim_date`
+- `dim_time`
+- `dim_store`
+- `dim_product`
+- `dim_promotion`
+- `dim_model`
+
+Facts:
+
+- `fact_demand_hourly`: observed sales, SAITS-recovered true demand, stockout flag, price, discount, and latent demand gap.
+- `fact_forecast_hourly`: forecast units by store-product-hour-model.
+- `fact_inventory_recommendation`: selected forecast, safety stock, recommended order quantity, stockout risk, waste risk, and decision action.
+
+DSS marts:
+
+- `mart_inventory_recommendation_168h`: next-week order plan by store and product.
+- `mart_daily_order_plan`: daily restocking plan by store and category.
+- `mart_category_dss_summary`: category-level latent demand and stockout-risk summary.
+
+Build the warehouse from `RetailForecast/`:
+
+```bash
+uv pip install --python ../.venv/bin/python -r requirements.txt
+../.venv/bin/python warehouse/build_warehouse.py
+```
+
+If XGBoost cannot load locally because macOS `libomp` is missing, build the warehouse baseline version:
+
+```bash
+../.venv/bin/python warehouse/build_warehouse.py --skip-xgboost
+```
+
+Generated output:
+
+```text
+warehouse/retail_forecast.duckdb
+```
+
+Run the dedicated warehouse dashboard:
+
+```bash
+streamlit run warehouse_dashboard.py
+```
+
+Use this dashboard for the CO4031 final demo when explaining the Data Warehouse and DSS parts of the project. Use `app.py` afterward when demonstrating the model-serving forecast UI.
 
 ---
 

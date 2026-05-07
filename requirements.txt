@@ -16,5 +16,6 @@ chronos-forecasting
 pyyaml
 tqdm
 streamlit
+altair
 requests
 fastapi

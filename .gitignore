@@ -18,3 +18,7 @@ venv/
 *.parquet
 
 *.zip
+
+# Generated local warehouse files
+*.duckdb
+*.duckdb.wal

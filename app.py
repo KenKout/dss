@@ -1,3 +1,6 @@
+from pathlib import Path
+
+import duckdb
 import streamlit as st
 import pandas as pd
 import requests
@@ -5,6 +8,129 @@ import numpy as np
 
 st.set_page_config(page_title="AI Forecast", page_icon="📈", layout="wide")
 st.title("Demand Forecasting Engine")
+
+PROJECT_ROOT = Path(__file__).resolve().parent
+WAREHOUSE_PATH = PROJECT_ROOT / "warehouse" / "retail_forecast.duckdb"
+
+
+@st.cache_data
+def load_warehouse_marts():
+    if not WAREHOUSE_PATH.exists():
+        return {}
+
+    with duckdb.connect(str(WAREHOUSE_PATH), read_only=True) as conn:
+        return {
+            "recommendations": conn.sql(
+                """
+                SELECT *
+                FROM mart_inventory_recommendation_168h
+                ORDER BY recommended_order_qty_168h DESC
+                """
+            ).df(),
+            "categories": conn.sql(
+                """
+                SELECT *
+                FROM mart_category_dss_summary
+                ORDER BY recommended_order_qty DESC
+                """
+            ).df(),
+            "daily_plan": conn.sql(
+                """
+                SELECT *
+                FROM mart_daily_order_plan
+                ORDER BY date, store_id, recommended_order_qty DESC
+                """
+            ).df(),
+            "metadata": conn.sql("SELECT * FROM warehouse_run_metadata").df(),
+        }
+
+
+def render_warehouse_dss():
+    with st.expander("Warehouse DSS: 168-hour inventory recommendations", expanded=True):
+        marts = load_warehouse_marts()
+        if not marts:
+            st.info("Build the warehouse first to enable DSS marts in this dashboard.")
+            st.code("../.venv/bin/python warehouse/build_warehouse.py --skip-xgboost", language="bash")
+            return
+
+        recommendations = marts["recommendations"].copy()
+        categories = marts["categories"].copy()
+        daily_plan = marts["daily_plan"].copy()
+        metadata = marts["metadata"].copy()
+
+        meta_lookup = dict(zip(metadata["metric"], metadata["value"]))
+        st.caption(
+            f"Warehouse grain: {meta_lookup.get('grain', 'store + product + hour')} | "
+            f"Source rows: {meta_lookup.get('source_rows', 'N/A')} | "
+            f"Generated at: {meta_lookup.get('generated_at', 'N/A')}"
+        )
+
+        stores = sorted(recommendations["store_id"].astype(str).unique())
+        categories_available = sorted(recommendations["product_category"].astype(str).unique())
+        filter_col1, filter_col2, filter_col3 = st.columns([1, 1.3, 0.8])
+        with filter_col1:
+            selected_stores = st.multiselect("Warehouse stores", stores, default=[])
+        with filter_col2:
+            selected_categories = st.multiselect("Warehouse categories", categories_available, default=[])
+        with filter_col3:
+            top_n = st.slider("Top DSS rows", min_value=5, max_value=50, value=10)
+
+        filtered = recommendations.copy()
+        if selected_stores:
+            filtered = filtered[filtered["store_id"].astype(str).isin(selected_stores)]
+        if selected_categories:
+            filtered = filtered[filtered["product_category"].astype(str).isin(selected_categories)]
+
+        if filtered.empty:
+            st.warning("No warehouse recommendation rows match the current filters.")
+            return
+
+        kpi1, kpi2, kpi3, kpi4 = st.columns(4)
+        kpi1.metric("Products in DSS scope", f"{filtered['product_id'].nunique():,}")
+        kpi2.metric("Recommended order", f"{filtered['recommended_order_qty_168h'].sum():,.0f} units")
+        kpi3.metric("Urgent hours", f"{filtered['urgent_hours'].sum():,.0f}")
+        kpi4.metric("Avg stockout risk", f"{filtered['avg_stockout_risk_score'].mean():.2%}")
+
+        top_recommendations = filtered.head(top_n).copy()
+        chart_df = top_recommendations.assign(
+            item=lambda frame: frame["store_id"].astype(str) + " / " + frame["product_id"].astype(str)
+        ).set_index("item")[["recommended_order_qty_168h"]]
+        st.bar_chart(chart_df, use_container_width=True)
+
+        st.markdown("#### Top Warehouse Recommendations")
+        st.dataframe(
+            top_recommendations[
+                [
+                    "store_id",
+                    "product_id",
+                    "product_category",
+                    "product_subcategory",
+                    "selected_model",
+                    "forecast_units_168h",
+                    "safety_stock_units_168h",
+                    "recommended_order_qty_168h",
+                    "avg_stockout_risk_score",
+                    "urgent_hours",
+                ]
+            ].style.format(
+                {
+                    "forecast_units_168h": "{:,.2f}",
+                    "safety_stock_units_168h": "{:,.2f}",
+                    "recommended_order_qty_168h": "{:,.0f}",
+                    "avg_stockout_risk_score": "{:.2%}",
+                }
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+        tab1, tab2, tab3 = st.tabs(["Category DSS Summary", "Daily Order Plan", "Warehouse Metadata"])
+        with tab1:
+            st.dataframe(categories.head(50), use_container_width=True, hide_index=True)
+        with tab2:
+            st.dataframe(daily_plan.head(100), use_container_width=True, hide_index=True)
+        with tab3:
+            st.dataframe(metadata, use_container_width=True, hide_index=True)
 
 @st.cache_data
 def load_ui_data():
@@ -16,6 +142,8 @@ def load_ui_data():
     except FileNotFoundError:
         st.warning("Please save a small sample of your DataFrames to .pkl files so the UI can load them!")
         st.stop()
+
+render_warehouse_dss()
 
 xgb_df, chronos_hist, chronos_future = load_ui_data()
 
